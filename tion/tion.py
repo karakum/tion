@@ -1,12 +1,32 @@
 import logging
+from math import isfinite
 from os import path
-from threading import Timer
+from threading import Lock, Timer
 from time import time, sleep
 from typing import Any
 
 import requests
 
 _LOGGER = logging.getLogger("tion")
+
+PRESETS_CACHE_TTL_SEC = 300
+
+
+def to_float(value) -> float | None:
+    """Convert a Tion API value to float.
+
+    The API sometimes returns non-numeric placeholders ("NaN", "unknown", "")
+    for sensors which have not reported yet. Such values must not reach
+    Home Assistant numeric entities, so they are converted to None.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if isfinite(result) else None
+
 
 BREEZER_GATES = {
     "breezer3": {
@@ -219,7 +239,7 @@ class TionZonesPresets:
         self.name = data.get("name")
         self.index = index
         self.icon = data.get("icon")
-        self.climate_settings = TionZonesPresetsClimateSettings(data.get("climate_settings"))
+        self.climate_settings = TionZonesPresetsClimateSettings(data.get("climate_settings") or {})
         self.devices = []
         for item in data.get("devices", []):
             self.devices.append(TionZonesPresetsDevices(item))
@@ -496,6 +516,8 @@ class TionApi:
         self._password = password
         self._auth_fname = auth_fname
         self._min_update_interval = min_update_interval_sec
+        self._lock = Lock()
+        self._presets_cache: dict[str, tuple[float, list]] = {}
         if self._auth_fname and path.exists(self._auth_fname):
             with open(self._auth_fname) as file:
                 self.authorization = file.read()
@@ -503,6 +525,7 @@ class TionApi:
             self.authorization = None
             self._get_authorization()
         self._last_update = 0
+        self._last_attempt = 0
         self._data: Tion = []
         self.get_data()
 
@@ -598,24 +621,63 @@ class TionApi:
                 return None
 
     def get_data(self, force=False) -> bool:
-        if not force and (time() - self._last_update) < self._min_update_interval:  # update only once per {min_update_interval} seconds
+        # Update only once per {min_update_interval} seconds. The last attempt
+        # time is used (not the last successful update), otherwise a failed
+        # request makes every entity fetch the API again on its own update.
+        if not force and (time() - self._last_attempt) < self._min_update_interval:
             return self._data is not None
 
-        self._data = []
-        locations = self._get_url_response("https://api2.magicair.tion.ru/location")
-        if locations is not None:
+        # Never make an entity update wait for a network request which is
+        # already in progress in another thread: return the current data.
+        if not self._lock.acquire(blocking=force):
+            return self._data is not None
+
+        try:
+            # Another thread could have refreshed the data while we were
+            # waiting for the lock, so check the interval again.
+            if not force and (time() - self._last_attempt) < self._min_update_interval:
+                return self._data is not None
+
+            self._last_attempt = time()
+
+            locations = self._get_url_response("https://api2.magicair.tion.ru/location")
+            if locations is None:
+                # Keep the last known data: entities stay available with their
+                # previous values instead of triggering a fetch storm.
+                return False
+
+            new_data = []
             for location in locations:
                 for z in location.get("zones", []):
                     if not z.get("is_virtual"):
-                        zone_guid = z['guid']
-                        presets = self._get_url_response(f"https://api2.magicair.tion.ru/preset/{zone_guid}")
+                        presets = self._get_presets(z["guid"], force=force)
                         if presets is not None:
                             z["__presets"] = presets
-                self._data.append(Tion(location))
-            self._last_update = time()
-            return True
+                new_data.append(Tion(location))
 
-        return False
+            self._data = new_data
+            self._last_update = self._last_attempt
+            return True
+        finally:
+            self._lock.release()
+
+    def _get_presets(self, zone_guid: str, force: bool = False) -> list | None:
+        """Return presets for a zone, caching them for a short time.
+
+        Presets change rarely, so fetching them on every location refresh is
+        wasteful. A forced refresh (after sending a preset) bypasses the cache.
+        """
+        cached = self._presets_cache.get(zone_guid)
+        if not force and cached is not None and (time() - cached[0]) < PRESETS_CACHE_TTL_SEC:
+            return cached[1]
+
+        presets = self._get_url_response(f"https://api2.magicair.tion.ru/preset/{zone_guid}")
+        if presets is not None:
+            self._presets_cache[zone_guid] = (time(), presets)
+            return presets
+
+        # Fall back to the stale cache instead of losing presets entirely.
+        return cached[1] if cached is not None else None
 
     def _get_zones_data(self, name_part: str=None, guid: str=None, force=False) -> list:
         result = []
@@ -719,7 +781,7 @@ class Zone:
             self._guid = zone_data.guid
             self._name = zone_data.name
             self.mode = zone_data.mode.current
-            self.target_co2 = zone_data.mode.auto_set.co2
+            self.target_co2 = to_float(zone_data.mode.auto_set.co2)
         return self.valid
 
     def send(self) -> bool:
@@ -801,9 +863,9 @@ class MagicAir(TionZonesDevices):
             data: TionZonesDevicesData = device_data.data
             self._guid = device_data.guid
             self._name = device_data.name
-            self._co2 = data.co2 if data.co2 != "NaN" else None
-            self._temperature = data.temperature if data.temperature != "NaN" else None
-            self._humidity = data.humidity if data.humidity != "NaN" else None
+            self._co2 = to_float(data.co2)
+            self._temperature = to_float(data.temperature)
+            self._humidity = to_float(data.humidity)
         return self.valid
 
 
@@ -936,17 +998,18 @@ class Breezer(TionZonesDevices):
             self.heater_enabled = data.heater_enabled
             if self.heater_enabled is None:
                 self.heater_enabled = True if data.heater_mode == "heat" else False
-            self.t_set = data.t_set
-            self.speed = data.speed if self._is_on else 0  # Tion gives speed 1 even if it's off
-            self.speed_min_set = data.speed_min_set
-            self.speed_max_set = data.speed_max_set
+            self.t_set = to_float(data.t_set)
+            speed = to_float(data.speed)
+            self.speed = speed if self._is_on and speed is not None else 0  # Tion gives speed 1 even if it's off
+            self.speed_min_set = to_float(data.speed_min_set)
+            self.speed_max_set = to_float(data.speed_max_set)
             self.gate = data.gate
-            self._t_in = data.t_in
-            self._t_out = data.t_out
+            self._t_in = to_float(data.t_in)
+            self._t_out = to_float(data.t_out)
             self._filter_need_replace = data.filter_need_replace
-            self._speed_limit = data.speed_limit
-            self._t_max = device_data.t_max
-            self._t_min = device_data.t_min
+            self._speed_limit = to_float(data.speed_limit)
+            self._t_max = to_float(device_data.t_max)
+            self._t_min = to_float(device_data.t_min)
         return self.valid
 
 
@@ -1020,11 +1083,11 @@ class ZonePreset:
             self.name = preset_data.name
             self.index = preset_data.index
             self.mode = preset_data.climate_settings.mode
-            self.co2 = preset_data.climate_settings.co2
-            self.speed = preset_data.devices[0].speed
-            self.speed_max_set = preset_data.devices[0].speed_max_set
-            self.speed_min_set = preset_data.devices[0].speed_min_set
-            self.t_set = preset_data.devices[0].t_set
+            self.co2 = to_float(preset_data.climate_settings.co2)
+            self.speed = to_float(preset_data.devices[0].speed)
+            self.speed_max_set = to_float(preset_data.devices[0].speed_max_set)
+            self.speed_min_set = to_float(preset_data.devices[0].speed_min_set)
+            self.t_set = to_float(preset_data.devices[0].t_set)
             self.is_on = preset_data.devices[0].is_on
             self.gate = BREEZER_GATES.get(self._device.type).get("codes")[preset_data.devices[0].gate]
             if not self.is_on:  # if MANUAL mode AND breezer turned off "speed" always 0
