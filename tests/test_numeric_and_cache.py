@@ -85,6 +85,13 @@ def test_presets_are_cached(monkeypatch):
     assert len(calls) == 3, "presets must be served from cache"
     assert sum("/preset/" in url for url in calls) == 1
 
+    assert api.get_data(force=True) is True
+    assert len(calls) == 4, "forced data refresh must still use the preset cache"
+    assert sum("/preset/" in url for url in calls) == 1
+
+    assert api.get_data(force=True, force_presets=True) is True
+    assert sum("/preset/" in url for url in calls) == 2
+
 
 def test_get_data_does_not_block_when_refresh_in_progress(monkeypatch):
     api = _api()

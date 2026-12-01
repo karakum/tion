@@ -587,7 +587,7 @@ class TionApi:
                 return False
             if response.status_code == 200:
                 if response.json()["status"] == "completed":
-                    self.get_data(force=True)
+                    self.get_data(force=True, force_presets=True)
                     return True
                 else:
                     sleep(DELAY)
@@ -620,7 +620,7 @@ class TionApi:
                 _LOGGER.error(f"Exception while getting data!\nException:{e}")
                 return None
 
-    def get_data(self, force=False) -> bool:
+    def get_data(self, force=False, force_presets=False) -> bool:
         # Update only once per {min_update_interval} seconds. The last attempt
         # time is used (not the last successful update), otherwise a failed
         # request makes every entity fetch the API again on its own update.
@@ -650,7 +650,7 @@ class TionApi:
             for location in locations:
                 for z in location.get("zones", []):
                     if not z.get("is_virtual"):
-                        presets = self._get_presets(z["guid"], force=force)
+                        presets = self._get_presets(z["guid"], force=force_presets)
                         if presets is not None:
                             z["__presets"] = presets
                 new_data.append(Tion(location))
