@@ -2,7 +2,7 @@ from setuptools import setup
 from os.path import join, dirname
 
 setup(name='tion',
-      version='1.31',
+      version='1.32',
       description='Tion Magic Air API',
       url='http://github.com/karakum/tion',
       author='Andrey Shertsinger',
