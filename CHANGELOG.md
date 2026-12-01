@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31] - 2026-12-02
+### Fixed
+- Числовые значения из API (`NaN`, `unknown`, пустые строки) преобразуются в `None`, чтобы не ломать числовые сущности Home Assistant
+- `TionApi.get_data()` больше не очищает ранее полученные данные при ошибке запроса
+- Повторные запросы ограничены по времени последней попытки, добавлена блокировка от одновременных запросов из разных сущностей
+- Пресеты зон кэшируются на 5 минут (принудительное обновление после отправки сохраняется)
+
 ## [1.29] - 2024-02-17
 ### Added
 - Добавлено редактирование расписания. Предварительно необходимо создать расписание в приложении.
