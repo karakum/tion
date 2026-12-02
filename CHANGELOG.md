@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.33] - 2026-12-02
+### Fixed
+- Принудительная загрузка пресета (`ZonePreset.load(force=True)`) снова обновляет кэш пресетов
+- После успешной отправки пресета его кэш сбрасывается, чтобы координатор не возвращал в UI старые значения
+
 ## [1.32] - 2026-12-02
 ### Fixed
 - Принудительное обновление данных (`force=True`) больше не сбрасывает кэш пресетов; для обновления пресетов после отправки используется отдельный `force_presets=True`
