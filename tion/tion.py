@@ -679,6 +679,41 @@ class TionApi:
         # Fall back to the stale cache instead of losing presets entirely.
         return cached[1] if cached is not None else None
 
+    def _update_presets_cache(self, zone_guid: str, preset_guid: str, data: dict) -> None:
+        """Update cached preset data after a successful send.
+
+        An immediate GET after PUT is racy: the API may still return the
+        previous values for a short time. Updating the cache with the data we
+        have just sent lets entities show the new state straight away.
+        """
+        cached = self._presets_cache.get(zone_guid)
+        if cached is None:
+            return
+
+        _, presets = cached
+        for preset in presets:
+            if preset.get("guid") != preset_guid:
+                continue
+
+            preset["name"] = data.get("name", preset.get("name"))
+            preset["icon"] = data.get("icon", preset.get("icon"))
+            if "climate_settings" in data:
+                preset["climate_settings"] = dict(data["climate_settings"])
+            if "devices" in data:
+                old_devices = preset.get("devices") or []
+                devices = []
+                for index, device in enumerate(data["devices"]):
+                    if isinstance(device, dict):
+                        devices.append(dict(device))
+                    elif index < len(old_devices):
+                        devices.append(old_devices[index])
+                preset["devices"] = devices
+
+            # Treat the patched data as fresh so the next coordinator refresh
+            # does not immediately fetch the not-yet-updated API response.
+            self._presets_cache[zone_guid] = (time(), presets)
+            return
+
     def _get_zones_data(self, name_part: str=None, guid: str=None, force=False) -> list:
         result = []
         if self.get_data(force=force):
@@ -1144,10 +1179,10 @@ class ZonePreset:
         if response.status_code != 200:  # pragma: no cover
             _LOGGER.error(f"Status code while updating preset: {response.status_code}, content:\n{response.json()}!")
         else:
-            # The cached presets are now stale: drop them so the next load
-            # (including the coordinator refresh after send) fetches the
-            # values which were just stored on the server.
-            self._api._presets_cache.pop(self._zone.guid, None)
+            # Do not force an immediate GET: the API may still return the old
+            # preset for a while after PUT. Update the cache with the data we
+            # have just sent instead.
+            self._api._update_presets_cache(self._zone.guid, self._guid, data)
 
         return response.status_code == 200
 

@@ -136,10 +136,33 @@ def _preset(api, zone_guid: str = "z1"):
     return preset
 
 
-def test_send_invalidates_presets_cache(monkeypatch):
+def test_send_updates_presets_cache(monkeypatch):
     api = _api()
     api.authorization = "Bearer test"
-    api._presets_cache["z1"] = (0, [])
+    other_preset = {
+        "guid": "p2",
+        "name": "Day",
+        "devices": [{"id": "d1", "speed_max_set": 5}],
+    }
+    api._presets_cache["z1"] = (0, [
+        {
+            "guid": "p1",
+            "name": "Night",
+            "icon": 0,
+            "climate_settings": {"mode": "auto", "co2": 800},
+            "devices": [{
+                "id": "d1",
+                "speed": 0,
+                "speed_max_set": 0,
+                "speed_min_set": 0,
+                "t_set": 15,
+                "is_on": False,
+                "gate": 0,
+                "heater_mode": "maintenance",
+            }],
+        },
+        other_preset,
+    ])
 
     class Response:
         status_code = 200
@@ -150,7 +173,19 @@ def test_send_invalidates_presets_cache(monkeypatch):
     monkeypatch.setattr("tion.tion.requests.put", lambda *args, **kwargs: Response())
 
     assert _preset(api).send() is True
-    assert "z1" not in api._presets_cache
+    timestamp, presets = api._presets_cache["z1"]
+    assert timestamp > 0
+    assert presets[0]["devices"][0]["speed_max_set"] == 2
+    assert presets[1] == other_preset
+
+    second_preset = _preset(api)
+    second_preset._guid = "p2"
+    second_preset.speed_max_set = 1
+    assert second_preset.send() is True
+
+    _, presets = api._presets_cache["z1"]
+    assert presets[0]["devices"][0]["speed_max_set"] == 2
+    assert presets[1]["devices"][0]["speed_max_set"] == 1
 
 
 def test_get_data_does_not_block_when_refresh_in_progress(monkeypatch):
