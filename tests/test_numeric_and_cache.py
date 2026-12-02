@@ -93,6 +93,66 @@ def test_presets_are_cached(monkeypatch):
     assert sum("/preset/" in url for url in calls) == 2
 
 
+def test_forced_preset_load_forces_presets_refresh():
+    api = _api()
+    calls = []
+
+    def fake_get_data(**kwargs):
+        calls.append(kwargs)
+        return False
+
+    api.get_data = fake_get_data
+
+    api._get_zone_presets_data(guid="z1")
+    api._get_zone_presets_data(guid="z1", force=True)
+
+    assert calls == [
+        {"force": False, "force_presets": False},
+        {"force": True, "force_presets": True},
+    ]
+
+
+def _preset(api, zone_guid: str = "z1"):
+    from tion.tion import ZonePreset
+
+    preset = object.__new__(ZonePreset)
+    preset._api = api
+    preset._zone = type("Zone", (), {"guid": zone_guid})()
+    preset._guid = "p1"
+    preset._device_id = "d1"
+    preset._device = type("Device", (), {"type": "breezer3"})()
+    preset._devices = [object()]
+    preset.name = "Night"
+    preset._icon = 0
+    preset.mode = "auto"
+    preset.co2 = 800
+    preset.speed = 1
+    preset.speed_max_set = 2
+    preset.speed_min_set = 0
+    preset.t_set = 15
+    preset.is_on = False
+    preset.gate = "inside"
+    preset.heater_enabled = False
+    return preset
+
+
+def test_send_invalidates_presets_cache(monkeypatch):
+    api = _api()
+    api.authorization = "Bearer test"
+    api._presets_cache["z1"] = (0, [])
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {}
+
+    monkeypatch.setattr("tion.tion.requests.put", lambda *args, **kwargs: Response())
+
+    assert _preset(api).send() is True
+    assert "z1" not in api._presets_cache
+
+
 def test_get_data_does_not_block_when_refresh_in_progress(monkeypatch):
     api = _api()
     calls = []

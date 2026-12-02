@@ -2,7 +2,7 @@
 build/
 dist/
 tion.egg-info/
-tion/__pycache__/
+/**/__pycache__
 *tion_auth
 local_build
 /venv

@@ -702,7 +702,7 @@ class TionApi:
     def _get_zone_presets_data(self, name_part: str = None, guid: str = None, force=False) -> tuple[list, list]:
         presets_data = []
         zones = []
-        if self.get_data(force=force):
+        if self.get_data(force=force, force_presets=force):
             for location in self._data:
                 for zone in location.zones:
                     for preset in zone.presets:
@@ -1143,6 +1143,11 @@ class ZonePreset:
 
         if response.status_code != 200:  # pragma: no cover
             _LOGGER.error(f"Status code while updating preset: {response.status_code}, content:\n{response.json()}!")
+        else:
+            # The cached presets are now stale: drop them so the next load
+            # (including the coordinator refresh after send) fetches the
+            # values which were just stored on the server.
+            self._api._presets_cache.pop(self._zone.guid, None)
 
         return response.status_code == 200
 
